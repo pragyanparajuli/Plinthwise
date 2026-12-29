@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Plinthwise – construction management for Nepal</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Semi+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#14324a;--paper:#f3f6f7;--card:#fff;--line:#c5d3da;--hi:#f2b705}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px Barlow,system-ui,sans-serif}
+header{background:var(--ink);color:#fff;padding:12px 16px;border-bottom:6px solid var(--hi)}
+h1,h2,h3{font-family:'Barlow Semi Condensed',sans-serif;margin:0 0 10px}header h1{margin:0}
+nav{display:flex;flex-wrap:wrap;gap:4px;padding:8px 16px}
+button,input,select{font:inherit;color:inherit;padding:6px 9px;border:1px solid var(--line);background:#fff;border-radius:3px}
+button{cursor:pointer;font-weight:600}button.on,button.go{background:var(--hi);border-color:var(--hi)}
+main{padding:0 16px 40px}.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);margin:10px 0}
+table{border-collapse:collapse;width:100%}th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
+td input{width:100%;min-width:80px}.bar{height:14px;background:var(--line);min-width:220px;position:relative}.bar i{position:absolute;height:100%;background:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}.tot{font-size:20px;font-weight:600}
+</style></head><body>
+<header><h1>Plinthwise</h1><div>Construction management for Nepal</div></header><nav id="nav"></nav><main id="main"></main>
+<script>
+const KEY='nirman1',today=()=>new Date().toISOString().slice(0,10);
+const R=(id,name,unit,rate)=>({id,name,unit,rate});
+const fresh=()=>({district:'Kathmandu',fy:'2083/84',verified:'No',oh:15,
+rates:[R('cement','Cement','bag',750),R('sand','Sand','m³',3200),R('agg','Aggregate','m³',3000),R('brick','Brick','nos',18),R('rebar','Rebar Fe500','kg',105),R('wire','Binding wire','kg',140),R('skilled','Skilled labour','day',1500),R('unskilled','Unskilled labour','day',1100)],
+boq:[],layers:[],bbs:[],tasks:[],bills:[],acc:[],store:[],staff:[]});
+let S=fresh();try{S={...S,...JSON.parse(localStorage.getItem(KEY))}}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('Could not save. Download a backup now.')}};
+// Norms per unit of work: check against current DUDBC norms before tendering
+const ITEMS={
+exc:['Earthwork excavation','m³',{unskilled:.7}],
+pcc:['PCC 1:2:4','m³',{cement:6.4,sand:.445,agg:.89,skilled:1,unskilled:4}],
+rcc:['RCC M20 concrete (without steel)','m³',{cement:8,sand:.425,agg:.85,skilled:1,unskilled:4}],
+brick:['Brickwork 1:4','m³',{brick:560,cement:1.9,sand:.28,skilled:1.5,unskilled:2.2}],
+plaster:['Plaster 12.5 mm 1:4','m²',{cement:.1,sand:.015,skilled:.12,unskilled:.16}],
+steel:['Reinforcement, cut, bend, fix','kg',{rebar:1.05,wire:.01,skilled:.012,unskilled:.012}]};
+const rate=k=>Object.entries(ITEMS[k][2]).reduce((t,[r,q])=>t+q*(S.rates.find(x=>x.id==r)?.rate||0),0)*(1+S.oh/100);
+const n=v=>(+v||0).toLocaleString('en-IN',{maximumFractionDigits:2}),esc=v=>String(v??'').replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+const sum=(a,f)=>a.reduce((t,x)=>t+f(x),0),boqTotal=()=>sum(S.boq,b=>b.qty*rate(b.item));
+const opt=(list,v)=>list.map(o=>{const[a,b]=Array.isArray(o)?o:[o,o];return`<option value="${esc(a)}" ${a==v?'selected':''}>${esc(b)}</option>`}).join('');
+const table=(head,rows)=>`<div class="wrap"><table><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.join('')||`<tr><td colspan="${head.length}">Nothing here yet.</td></tr>`}</table></div>`;
+const tr=c=>`<tr>${c.map(x=>`<td>${x}</td>`).join('')}</tr>`;
+// Editable list: cols = [key,label,type or options]
+function grid(name,cols,blank,extra=[]){
+ return table([...cols.map(c=>c[1]),...extra.map(e=>e[0]),''],S[name].map((r,i)=>tr([...cols.map(([k,,t='text'])=>Array.isArray(t)?`<select data-g="${name}.${i}.${k}">${opt(t,r[k])}</select>`:`<input type="${t}" data-g="${name}.${i}.${k}" value="${esc(r[k])}">`),...extra.map(e=>e[1](r,i)),`<button data-del="${name}.${i}">Delete</button>`])))+`<button class="go" id="add">Add row</button>`+(add=()=>S[name].push({...blank}),'');
+}
+let add,tab='Home';
+const ITEMOPTS=()=>Object.entries(ITEMS).map(([k,v])=>[k,v[0]]);
+const stockBal=()=>{const m={};S.store.forEach(x=>m[x.mat]=(m[x.mat]||0)+(x.type=='In'?1:-1)*x.qty);return m};
+const pay=s=>s.days*s.wage+s.ot*s.wage/8*1.5-s.adv;
+// DXF takeoff
+function parseDXF(txt){
+ const L=txt.split(/\r?\n/),E=[];let unit=4,sec='',cur=null,poly=null,v='';
+ for(let i=0;i+1<L.length;i+=2){const c=+L[i],s=L[i+1].trim();
+  if(c==9)v=s; if(c==70&&v=='$INSUNITS'){unit=+s;v=''}
+  if(c==2&&L[i-1]?.trim()=='SECTION')sec=s;
+  if(sec!='ENTITIES'&&!(c==2&&s=='ENTITIES'))continue;
+  if(c==0){cur={t:s,layer:'0',p:[],f:0};
+   if(s=='VERTEX'&&poly){cur.parent=poly}else if(s!='SEQEND'){E.push(cur);poly=s=='POLYLINE'?cur:null}continue}
+  if(!cur)continue;
+  if(cur.parent){if(c==10)cur.parent.p.push([+s,0]);if(c==20)cur.parent.p.at(-1)[1]=+s;continue}
+  if(c==8)cur.layer=s;if(c==70)cur.f=+s;if(c==40)cur.r=+s;if(c==50)cur.a=+s;if(c==51)cur.b=+s;
+  if(cur.t!='POLYLINE'){if(c==10||c==11)cur.p.push([+s,0]);if(c==20||c==21)cur.p.at(-1)[1]=+s}
+ }
+ const k={1:.0254,2:.3048,4:.001,5:.01,6:1}[unit]||.001,m={};
+ for(const e of E){const o=m[e.layer]||={layer:e.layer,length:0,area:0,count:0};let len=0,ar=0;
+  if(e.t=='LINE'||e.t.includes('POLYLINE')){const closed=e.t!='LINE'&&e.f&1,p=closed?[...e.p,e.p[0]]:e.p;
+   for(let i=1;i<p.length;i++){len+=Math.hypot(p[i][0]-p[i-1][0],p[i][1]-p[i-1][1]);ar+=(p[i-1][0]*p[i][1]-p[i][0]*p[i-1][1])/2}
+   if(!closed)ar=0}
+  else if(e.t=='CIRCLE'){len=2*Math.PI*e.r;ar=Math.PI*e.r**2}
+  else if(e.t=='ARC')len=e.r*((e.b-e.a+360)%360)*Math.PI/180;
+  else if(e.t!='INSERT')continue;
+  o.length+=len*k;o.area+=Math.abs(ar)*k*k;o.count++}
+ return Object.values(m).filter(o=>o.count).map(o=>{const g=[[/plaster/i,'plaster','length',3],[/wall|brick/i,'brick','length',.69],[/slab|roof/i,'rcc','area',.125],[/col/i,'rcc','area',3],[/pcc/i,'pcc','area',.075],[/excav|found|footing/i,'exc','area',1.5]].find(g=>g[0].test(o.layer));return{...o,item:g?.[1]||'',by:g?.[2]||'length',factor:g?.[3]||1}});
+}
+const sample=()=>{const pl=(l,w,h)=>['0','LWPOLYLINE','8',l,'70','1','10','0','20','0','10',w,'20','0','10',w,'20',h,'10','0','20',h].join('\n');return['0','SECTION','2','ENTITIES',pl('WALL',10000,8000),pl('SLAB',10000,8000),'0','ENDSEC'].join('\n')};
+// Bar bending schedule (mm). Bend deductions: 90° = 2d, 135° = 3d
+const STOCK=12000;
+function cuts(b){const d=+b.dia,a=+b.a,c=+b.b;let L={Straight:a,'L bar':a+c-2*d,'U bar':a+2*c-4*d,Stirrup:2*(a+c)+2*Math.max(10*d,75)-12*d}[b.shape];
+ if(!(L>0)||!d)return[];const lap=50*d;if(L<=STOCK)return[L];
+ const k=Math.ceil((L-lap)/(STOCK-lap)),total=L+(k-1)*lap;return[...Array(k-1).fill(STOCK),total-(k-1)*STOCK]}
+function optimise(){const by={};S.bbs.forEach(b=>{const c=cuts(b);for(let i=0;i<b.nos;i++)(by[b.dia]||=[]).push(...c)});
+ return Object.entries(by).filter(x=>x[1].length).map(([d,list])=>{const bars=[];list.sort((a,b)=>b-a).forEach(l=>{const j=bars.findIndex(f=>f>=l);j<0?bars.push(STOCK-l):bars[j]-=l});
+ const w=d*d/162/1000,net=sum(list,x=>x)*w,buy=bars.length*STOCK*w;return{d,bars:bars.length,net,buy,reuse:bars.filter(x=>x>=1000).length,scrap:sum(bars.filter(x=>x<1000),x=>x)*w}})}
+const V={
+Home:()=>{const inc=sum(S.acc.filter(a=>a.type=='Income'),a=>+a.amt),ex=sum(S.acc,a=>+a.amt)-inc;
+ return`<h2>Project position</h2>`+table(['Measure','Value'],[['Estimate before VAT','Rs '+n(boqTotal())],['Received','Rs '+n(inc)],['Spent','Rs '+n(ex)],['Cash balance','Rs '+n(inc-ex)],['Average task progress',n(sum(S.tasks,t=>+t.done)/(S.tasks.length||1))+'%'],['Staff',S.staff.length]].map(tr))+`<div class="row"><button id="backup">Download backup</button><label>Restore backup <input type="file" id="restore" accept=".json"></label></div>`},
+Takeoff:()=>`<h2>Drawing takeoff</h2><div class="row"><input type="file" id="dxf" accept=".dxf"><button id="demo">Try a 10 × 8 m sample</button></div><p>Use DXF (in AutoCAD: Save As, DXF). Factor turns a measure into the item’s unit, e.g. wall length × (3 m high × 0.23 m thick = 0.69). Check every suggestion.</p>`+
+ table(['Layer','Length m','Closed area m²','Count','Work item','Measure','Factor','Quantity'],S.layers.map((l,i)=>tr([esc(l.layer),n(l.length),n(l.area),l.count,`<select data-g="layers.${i}.item">${opt([['','Ignore'],...ITEMOPTS()],l.item)}</select>`,`<select data-g="layers.${i}.by">${opt(['length','area','count'],l.by)}</select>`,`<input type="number" data-g="layers.${i}.factor" value="${l.factor}">`,n(l[l.by]*l.factor)])))+`<button class="go" id="push">Send to estimate</button>`,
+Rates:()=>`<h2>District rates</h2><p><b>The starting prices are placeholders, not official rates.</b> Enter your district’s published figures, or import a CSV with columns id,rate (ids: ${S.rates.map(r=>r.id).join(', ')}).</p><div class="row">District <input data-s="district" value="${esc(S.district)}">Fiscal year <input data-s="fy" value="${esc(S.fy)}">Checked against official list <select data-s="verified">${opt(['No','Yes'],S.verified)}</select>Overhead % <input type="number" data-s="oh" value="${S.oh}">Import CSV <input type="file" id="csv" accept=".csv"></div>`+table(['Resource','Unit','Rate Rs'],S.rates.map((r,i)=>tr([r.name,r.unit,`<input type="number" data-g="rates.${i}.rate" value="${r.rate}">`])))+table(['Work item','Unit','Analysed rate Rs'],Object.entries(ITEMS).map(([k,v])=>tr([v[0],v[1],n(rate(k))]))),
+Estimate:()=>{const t=boqTotal(),need={};S.boq.forEach(b=>Object.entries(ITEMS[b.item][2]).forEach(([r,q])=>need[r]=(need[r]||0)+q*b.qty));
+ return`<h2>Estimate and BOQ</h2><p>${esc(S.district)} ${esc(S.fy)}. Rates checked: ${S.verified}</p>`+grid('boq',[['desc','Description'],['item','Work item',ITEMOPTS()],['qty','Quantity','number']],{desc:'',item:'pcc',qty:0},[['Unit',b=>ITEMS[b.item][1]],['Rate',b=>n(rate(b.item))],['Amount',b=>n(b.qty*rate(b.item))]])+`<p class="tot">Subtotal Rs ${n(t)}, with 13% VAT Rs ${n(t*1.13)}</p><button id="xls">Download CSV</button><h3>Material and labour needed</h3>`+table(['Resource','Quantity','Unit'],S.rates.filter(r=>need[r.id]).map(r=>tr([r.name,n(need[r.id]),r.unit])))},
+'Bar bending':()=>{const o=optimise();return`<h2>Bar bending schedule</h2><p>Sizes in mm, out to out. A = length or width, B = leg or depth. Laps are 50d, stock bars 12 m, stirrup hooks 10d (min 75). Confirm laps, hooks and lap positions with the structural drawings.</p>`+grid('bbs',[['mark','Member / mark'],['shape','Shape',['Straight','L bar','U bar','Stirrup']],['dia','Dia',['8','10','12','16','20','25','32']],['a','A mm','number'],['b','B mm','number'],['nos','Nos','number']],{mark:'',shape:'Straight',dia:'12',a:3000,b:0,nos:1},[['Cut lengths',b=>cuts(b).map(Math.round).join(' + ')],['Kg',b=>n(sum(cuts(b),x=>x)*b.nos*b.dia*b.dia/162000)]])+`<h3>What to buy (offcuts reused)</h3>`+table(['Dia','12 m bars','Net kg','Purchase kg','Offcuts ≥1 m to keep','Scrap kg'],o.map(x=>tr([x.d,x.bars,n(x.net),n(x.buy),x.reuse,n(x.scrap)])))+`<button class="go" id="steel">Send net steel to estimate</button>`},
+Schedule:()=>{const T=S.tasks.map(t=>({s:Date.parse(t.start)/864e5,d:+t.days||1})),a=Math.min(...T.map(t=>t.s)),z=Math.max(...T.map(t=>t.s+t.d));
+ return`<h2>Work schedule</h2>`+grid('tasks',[['name','Task'],['start','Start','date'],['days','Days','number'],['done','Done %','number']],{name:'',start:today(),days:7,done:0},[['Timeline',(t,i)=>`<div class="bar"><i style="left:${(T[i].s-a)/(z-a)*100}%;width:${T[i].d/(z-a)*100}%"></i></div>`]])},
+Billing:()=>{const done=sum(S.boq,b=>b.qty*rate(b.item)*(b.pct||0)/100),prev=sum(S.bills,b=>b.gross),g=done-prev,vat=g*.13,ret=g*.05,tds=g*.015;S._b={date:today(),gross:g,net:g+vat-ret-tds,paid:'No'};
+ return`<h2>Client running bill</h2><p>Enter total progress to date. Earlier bills are deducted.</p>`+table(['Item','BOQ amount','Done %'],S.boq.map((b,i)=>tr([esc(b.desc||ITEMS[b.item][0]),n(b.qty*rate(b.item)),`<input type="number" min="0" max="100" data-g="boq.${i}.pct" value="${b.pct||0}">`])))+table(['This bill','Rs'],[['Work since last bill',n(g)],['VAT 13%',n(vat)],['Less retention 5%',n(ret)],['Less TDS 1.5%',n(tds)],['Payable',n(S._b.net)]].map(tr))+`<button class="go" id="bill">Save bill</button>`+table(['Bill','Date','Payable','Paid'],S.bills.map((b,i)=>tr([i+1,b.date,n(b.net),b.paid=='Yes'?'Yes':`<button data-paid="${i}">Mark received</button>`])))},
+Accounts:()=>`<h2>Account book</h2>`+grid('acc',[['date','Date','date'],['type','Type',['Expense','Income']],['head','Head',['Material','Labour','Equipment','Subcontract','Office','Client payment']],['party','Party / note'],['amt','Amount Rs','number']],{date:today(),type:'Expense',head:'Material',party:'',amt:0}),
+Store:()=>`<h2>Store</h2>`+table(['Material','In stock'],Object.entries(stockBal()).map(([m,q])=>tr([esc(m),n(q)+(q<0?' (check: more issued than received)':'')])))+grid('store',[['date','Date','date'],['mat','Material'],['type','In / out',['In','Out']],['qty','Quantity','number'],['note','Supplier / site use']],{date:today(),mat:'Cement',type:'In',qty:0,note:''}),
+HR:()=>`<h2>Staff and payroll</h2>`+grid('staff',[['name','Name'],['role','Role'],['wage','Daily wage','number'],['days','Days present','number'],['ot','OT hours','number'],['adv','Advance','number']],{name:'',role:'',wage:1100,days:0,ot:0,adv:0},[['Payable',s=>n(pay(s))]])+`<p class="tot">Payroll Rs ${n(sum(S.staff,pay))}</p><button id="payroll">Post to accounts and start new period</button>`};
+function draw(){nav.innerHTML=Object.keys(V).map(k=>`<button class="${k==tab?'on':''}" data-tab="${k}">${k}</button>`).join('');main.innerHTML=V[tab]()}
+function down(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click()}
+document.onclick=e=>{const t=e.target,d=t.dataset,id=t.id;
+ if(d.tab)tab=d.tab;
+ else if(d.del){if(!confirm('Delete this row?'))return;const[g,i]=d.del.split('.');S[g].splice(i,1)}
+ else if(id=='add')add();
+ else if(id=='demo')S.layers=parseDXF(sample());
+ else if(id=='push'){S.boq=S.boq.filter(b=>!b.cad).concat(S.layers.filter(l=>l.item).map(l=>({desc:ITEMS[l.item][0]+' ('+l.layer+')',item:l.item,qty:+(l[l.by]*l.factor).toFixed(3),cad:1,pct:S.boq.find(b=>b.cad&&b.desc.endsWith('('+l.layer+')'))?.pct})));tab='Estimate'}
+ else if(id=='steel'){const old=S.boq.find(b=>b.bbs);S.boq=S.boq.filter(b=>!b.bbs).concat({desc:'Reinforcement from BBS',item:'steel',qty:+sum(optimise(),x=>x.net).toFixed(2),bbs:1,pct:old?.pct});tab='Estimate'}
+ else if(id=='bill'){if(S._b.gross<=0)return alert('No new work to bill.');S.bills.push(S._b)}
+ else if(d.paid){const b=S.bills[d.paid];b.paid='Yes';S.acc.push({date:today(),type:'Income',head:'Client payment',party:'Bill '+(+d.paid+1),amt:+b.net.toFixed(2)})}
+ else if(id=='payroll'){const p=sum(S.staff,pay);if(p<=0||!confirm('Post payroll and reset days, OT and advances?'))return;S.acc.push({date:today(),type:'Expense',head:'Labour',party:'Payroll (net of advances)',amt:+p.toFixed(2)});S.staff.forEach(s=>s.days=s.ot=s.adv=0)}
+ else if(id=='backup')return down('plinthwise-backup-'+today()+'.json',JSON.stringify(S));
+ else if(id=='xls')return down('boq.csv','\ufeffDescription,Unit,Quantity,Rate,Amount\n'+S.boq.map(b=>[`"${(b.desc||ITEMS[b.item][0]).replace(/"/g,'""')}"`,ITEMS[b.item][1],b.qty,rate(b.item).toFixed(2),(b.qty*rate(b.item)).toFixed(2)].join()).join('\n'));
+ else return;save();draw()};
+document.onchange=async e=>{const t=e.target,d=t.dataset,v=t.type=='number'?+t.value:t.value;
+ if(d.g){const[g,i,k]=d.g.split('.');S[g][i][k]=v}else if(d.s)S[d.s]=v;
+ else if(t.files?.[0]){const x=await t.files[0].text();
+  if(t.id=='dxf'){S.layers=parseDXF(x);if(!S.layers.length)alert('No shapes found. Save as ASCII DXF and explode nested blocks.')}
+  if(t.id=='csv'){let c=0;x.split(/\r?\n/).forEach(l=>{const[id,val]=l.split(','),r=S.rates.find(r=>r.id==id?.trim());if(r&&+val>0){r.rate=+val;c++}});alert(c+' rates updated')}
+  if(t.id=='restore')try{const j=JSON.parse(x);if(!j.rates)throw 0;S={...fresh(),...j}}catch(e){alert('That is not a Plinthwise backup file.')}}
+ else return;save();draw()};
+draw();
+</script></body></html>
